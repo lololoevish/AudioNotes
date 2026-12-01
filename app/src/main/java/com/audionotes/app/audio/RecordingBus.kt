@@ -1,5 +1,6 @@
 package com.audionotes.app.audio
 
+import com.audionotes.app.asr.SpeechTranscriber
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -18,7 +19,9 @@ data class RecordingState(
     val committedChars: Int = 0,
     val finished: Finished? = null,
     val error: String? = null,
-    val warning: String? = null
+    val warning: String? = null,
+    /** Диагностика распознавателя: движок, число сессий, последняя ошибка. */
+    val diagnostics: SpeechTranscriber.Diagnostics? = null
 ) {
     data class Finished(
         val audioPath: String?,
@@ -70,6 +73,11 @@ object RecordingBus {
      */
     fun onWarning(message: String) {
         _state.update { it.copy(warning = message) }
+    }
+
+    /** Обновление диагностики распознавателя. */
+    fun onDiagnostics(diagnostics: SpeechTranscriber.Diagnostics) {
+        _state.update { it.copy(diagnostics = diagnostics) }
     }
 
     fun consumeWarning(): String? {

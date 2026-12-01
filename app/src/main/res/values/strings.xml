@@ -79,6 +79,15 @@
     <string name="settings_load_models">Загрузить модели с сервера</string>
     <string name="settings_server_address">Адрес сервера</string>
     <string name="settings_server_address_hint">Например http://192.168.1.10:11434 — путь /v1 добавится сам</string>
+    <string name="settings_diagnostics">Проверка распознавания речи</string>
+    <string name="settings_diagnostics_hint">Нажмите кнопку и скажите что-нибудь — приложение покажет, какой движок доступен и что он услышал. Ключ не нужен.</string>
+    <string name="settings_diagnostics_run">Проверить распознавание</string>
+    <string name="settings_diagnostics_running">Проверяю… скажите что-нибудь</string>
+    <string name="settings_diagnostics_engine">Движок доступен</string>
+    <string name="settings_diagnostics_no_engine">Движок распознавания недоступен</string>
+    <string name="settings_diagnostics_on_device">офлайн on-device</string>
+    <string name="settings_diagnostics_system">системный (клавиатура)</string>
+    <string name="settings_diagnostics_heard">Распознано</string>
 
     <string name="notification_channel_recording">Запись лекции</string>
     <string name="notification_channel_recording_desc">Уведомление о текущей записи с таймером и кнопкой «Стоп»</string>

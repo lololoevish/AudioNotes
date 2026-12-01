@@ -143,6 +143,7 @@ fun AppNavHost(
                 onLoadModels = { endpoint, apiKey, onResult ->
                     viewModel.loadModels(endpoint, apiKey, onResult)
                 },
+                onSelfTest = { report -> viewModel.runAsrSelfTest(report) },
                 onBack = { navController.popBackStack() }
             )
         }

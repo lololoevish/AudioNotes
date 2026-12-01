@@ -15,6 +15,14 @@ class AudioRecorder(private val context: Context) {
 
     val isRecording: Boolean get() = recorder != null
 
+    /**
+     * Максимальная амплитуда микрофона с момента последнего вызова.
+     *
+     * Нужен как диагностика: если запись молчит (амплитуда всё время 0),
+     * значит микрофон отдан другому приложению и в файл попадёт тишина.
+     */
+    fun maxAmplitude(): Int = runCatching { recorder?.maxAmplitude ?: 0 }.getOrDefault(0)
+
     fun start(): File {
         check(recorder == null) { "Recorder is already running" }
 

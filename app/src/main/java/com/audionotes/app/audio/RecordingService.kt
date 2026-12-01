@@ -38,6 +38,8 @@ class RecordingService : Service() {
     private var ticker: Job? = null
     private var committed = StringBuilder()
     private var elapsedSec = 0L
+    /** Сколько секунд подряд микрофон молчит. */
+    private var silentSeconds = 0
 
     override fun onCreate() {
         super.onCreate()
@@ -108,6 +110,9 @@ class RecordingService : Service() {
             // поэтому это предупреждение, а не ошибка.
             RecordingBus.onWarning(message)
         }
+        speech.onDiagnostics = { diagnostics ->
+            RecordingBus.onDiagnostics(diagnostics)
+        }
         speech.start()
 
         RecordingBus.onRecordingStarted()
@@ -117,8 +122,32 @@ class RecordingService : Service() {
             while (true) {
                 delay(1_000)
                 elapsedSec++
+                checkMicrophoneSignal()
                 publishProgress()
             }
+        }
+    }
+
+    /**
+     * Проверяет, что микрофон реально отдаёт звук в запись.
+     *
+     * Если амплитуда всё время нулевая, значит микрофон занят другим
+     * приложением (так ведут себя Gboard и Яндекс.Клавиатура, если у них
+     * активен голосовой ввод) и в файл попадёт тишина — об этом нужно
+     * сказать пользователю сразу, а не после часа лекции.
+     */
+    private fun checkMicrophoneSignal() {
+        val amplitude = recorder?.maxAmplitude() ?: 0
+        if (amplitude > 0) {
+            silentSeconds = 0
+            return
+        }
+        silentSeconds++
+        if (silentSeconds == SILENCE_WARNING_AFTER_SEC) {
+            RecordingBus.onWarning(
+                "Микрофон не отдаёт звук в запись — файл получится пустым. " +
+                    "Проверьте, не занят ли микрофон клавиатурой или другим приложением."
+            )
         }
     }
 
@@ -263,6 +292,9 @@ class RecordingService : Service() {
 
         private const val CHANNEL_ID = "recording"
         private const val NOTIFICATION_ID = 1001
+
+        /** Через сколько секунд тишины предупреждаем о пустой записи. */
+        private const val SILENCE_WARNING_AFTER_SEC = 12
 
         fun start(context: Context) {
             val intent = Intent(context, RecordingService::class.java).setAction(ACTION_START)

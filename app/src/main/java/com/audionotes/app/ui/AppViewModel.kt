@@ -54,7 +54,9 @@ data class AppUiState(
     val pendingDurationSec: Long = 0,
     val processing: ProcessingState? = null,
     val completedRecordingId: String? = null,
-    val notice: String? = null
+    val notice: String? = null,
+    /** Диагностика распознавателя: движок, число сессий, последняя ошибка. */
+    val asrDiagnostics: SpeechTranscriber.Diagnostics? = null
 )
 
 /** Текущие параметры LLM-провайдера. */
@@ -124,7 +126,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         isRecording = if (serviceEngaged) state.isRecording else ui.isRecording,
                         elapsedSec = if (serviceEngaged) state.elapsedSec else ui.elapsedSec,
                         liveTranscript = if (serviceEngaged) state.transcript else ui.liveTranscript,
-                        committedChars = if (serviceEngaged) state.committedChars else ui.committedChars
+                        committedChars = if (serviceEngaged) state.committedChars else ui.committedChars,
+                        asrDiagnostics = state.diagnostics ?: ui.asrDiagnostics
                     )
                 }
 
@@ -459,6 +462,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun consumeNotice() {
         _uiState.update { it.copy(notice = null) }
+    }
+
+    /**
+     * Короткая самопроверка распознавания: одна сессия распознавания
+     * с отчётом — какой движок доступен и что он услышал.
+     *
+     * Нужна, чтобы проверить работу распознавания прямо на телефоне,
+     * без отладки и без adb.
+     */
+    fun runAsrSelfTest(onResult: (SpeechTranscriber.SelfTestReport) -> Unit) {
+        SpeechTranscriber(getApplication()).selfTest(onResult = onResult)
     }
 
     /** Показать произвольное уведомление пользователю. */

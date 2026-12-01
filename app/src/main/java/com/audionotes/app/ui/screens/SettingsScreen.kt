@@ -52,6 +52,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.audionotes.app.BuildConfig
 import com.audionotes.app.R
+import com.audionotes.app.asr.SpeechTranscriber
 import com.audionotes.app.data.remote.LlmProvider
 import com.audionotes.app.ui.LlmSettings
 
@@ -67,6 +68,7 @@ fun SettingsScreen(
     onEndpointChange: (String) -> Unit,
     onTestConnection: (LlmProvider, String, String, String, (Result<String>) -> Unit) -> Unit,
     onLoadModels: (String, String, (Result<List<String>>) -> Unit) -> Unit,
+    onSelfTest: ((SpeechTranscriber.SelfTestReport) -> Unit) -> Unit,
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -88,6 +90,9 @@ fun SettingsScreen(
     var serverModels by remember { mutableStateOf<List<String>>(emptyList()) }
     var loadingModels by remember { mutableStateOf(false) }
     var modelsHint by remember { mutableStateOf<String?>(null) }
+    // Отчёт самопроверки распознавания речи.
+    var checkingAsr by remember { mutableStateOf(false) }
+    var asrResult by remember { mutableStateOf<SpeechTranscriber.SelfTestReport?>(null) }
     // Адрес своего сервера — сохраняется при переключении провайдера туда-обратно.
     var customAddress by rememberSaveable { mutableStateOf("") }
 
@@ -515,6 +520,87 @@ fun SettingsScreen(
                         MaterialTheme.colorScheme.primary
                     } else {
                         MaterialTheme.colorScheme.error
+                    }
+                )
+            }
+
+            Spacer(Modifier.height(24.dp))
+            HorizontalDivider()
+            Spacer(Modifier.height(16.dp))
+
+            Text(
+                text = stringResource(R.string.settings_diagnostics),
+                style = MaterialTheme.typography.titleMedium
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = stringResource(R.string.settings_diagnostics_hint),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(12.dp))
+
+            OutlinedButton(
+                onClick = {
+                    checkingAsr = true
+                    asrResult = null
+                    onSelfTest { report ->
+                        checkingAsr = false
+                        asrResult = report
+                    }
+                },
+                enabled = !checkingAsr
+            ) {
+                Text(
+                    stringResource(
+                        if (checkingAsr) {
+                            R.string.settings_diagnostics_running
+                        } else {
+                            R.string.settings_diagnostics_run
+                        }
+                    )
+                )
+            }
+
+            asrResult?.let { report ->
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    text = buildString {
+                        append(
+                            stringResource(
+                                if (report.engineAvailable) {
+                                    R.string.settings_diagnostics_engine
+                                } else {
+                                    R.string.settings_diagnostics_no_engine
+                                }
+                            )
+                        )
+                        append(
+                            " · " + stringResource(
+                                if (report.onDeviceAvailable) {
+                                    R.string.settings_diagnostics_on_device
+                                } else {
+                                    R.string.settings_diagnostics_system
+                                }
+                            )
+                        )
+                        if (report.recognizedText.isNotBlank()) {
+                            append("\n")
+                            append(
+                                stringResource(R.string.settings_diagnostics_heard) + ": " +
+                                    report.recognizedText
+                            )
+                        }
+                        report.errorText?.let {
+                            append("\n")
+                            append(it)
+                        }
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (report.errorText != null && report.recognizedText.isBlank()) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
                     }
                 )
             }

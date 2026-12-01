@@ -44,6 +44,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.audionotes.app.R
+import com.audionotes.app.asr.SpeechTranscriber
 import com.audionotes.app.data.model.LectureType
 import com.audionotes.app.ui.AppUiState
 import com.audionotes.app.ui.components.RecordButton
@@ -202,6 +203,31 @@ fun HomeScreen(
                                 style = MaterialTheme.typography.labelLarge,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                            state.asrDiagnostics?.let { diagnostics ->
+                                Spacer(Modifier.height(4.dp))
+                                val engineName = if (diagnostics.mode == SpeechTranscriber.Mode.ON_DEVICE) {
+                                    "офлайн (on-device)"
+                                } else {
+                                    "системный (клавиатура)"
+                                }
+                                val fallbackNote = if (diagnostics.engineFallback) {
+                                    " · переключение на системный"
+                                } else {
+                                    ""
+                                }
+                                Text(
+                                    text = "Движок: $engineName · сессий: ${diagnostics.sessions}$fallbackNote",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                diagnostics.lastErrorText?.let { error ->
+                                    Text(
+                                        text = error,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.error
+                                    )
+                                }
+                            }
                             if (state.liveTranscript.isNotBlank()) {
                                 Spacer(Modifier.height(8.dp))
                                 Text(
