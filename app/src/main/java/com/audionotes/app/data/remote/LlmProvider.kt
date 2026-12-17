@@ -34,13 +34,18 @@ enum class LlmProvider(
         id = "cloudflare",
         displayName = "Cloudflare Workers AI",
         baseUrl = "https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1/",
-        defaultModel = "@cf/meta/llama-3.1-8b-instruct-fast",
+        // Список моделей сверен с официальным каталогом Workers AI
+        // 17.12.2026: прежняя модель по умолчанию
+        // @cf/meta/llama-3.1-8b-instruct-fast удалена, а
+        // @cf/meta/llama-3.1-8b-instruct-fp8 помечена как deprecated (20.11.2026).
+        // С запросом мёртвой модели конспект не генерировался вообще.
+        defaultModel = "@cf/zai-org/glm-4.7-flash",
         freeModels = listOf(
-            "@cf/meta/llama-3.1-8b-instruct-fast",
-            "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
             "@cf/zai-org/glm-4.7-flash",
+            "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
             "@cf/google/gemma-4-26b-a4b-it",
-            "@cf/openai/gpt-oss-120b"
+            "@cf/meta/llama-3.2-3b-instruct",
+            "@cf/openai/gpt-oss-20b"
         ),
         freeTierNote = "Бесплатно 10 000 нейронов в сутки, карта не нужна",
         consoleUrl = "https://dash.cloudflare.com/",
@@ -118,6 +123,21 @@ enum class LlmProvider(
 
     companion object {
         val DEFAULT: LlmProvider = CLOUDFLARE
+
+        /**
+         * Модели, которые Cloudflare убрал из каталога (ноябрь 2026).
+         *
+         * Если в настройках осталась такая модель, запрос падает с 410 и
+         * конспект не создаётся — поэтому приложение меняет её автоматически.
+         */
+        private val RETIRED_MODELS = setOf(
+            "@cf/meta/llama-3.1-8b-instruct-fast",
+            "@cf/meta/llama-3.1-8b-instruct-fp8",
+            "@cf/meta/llama-3.1-8b-instruct"
+        )
+
+        /** Модель снята с обслуживания и больше не работает. */
+        fun isRetired(model: String): Boolean = model in RETIRED_MODELS
 
         /** Провайдер по умолчанию: из local.properties, иначе — Cloudflare. */
         fun default(): LlmProvider =

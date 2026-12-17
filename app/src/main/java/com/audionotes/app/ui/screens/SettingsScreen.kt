@@ -106,12 +106,21 @@ fun SettingsScreen(
         modelInput != savedModel ||
         endpointInput != savedEndpoint
 
+    // Модель могла быть снята с обслуживания — тогда конспект не создаётся
+    // вообще. Молча подставляем рабочую модель.
+    fun sanitizeModel(value: String): String =
+        if (llm.provider == LlmProvider.CLOUDFLARE && LlmProvider.isRetired(value)) {
+            llm.provider.defaultModel
+        } else {
+            value
+        }
+
     fun saveAll() {
         onApiKeyChange(keyInput.trim())
-        onModelChange(modelInput.trim())
+        onModelChange(sanitizeModel(modelInput.trim()))
         onEndpointChange(endpointInput.trim())
         savedKey = keyInput.trim()
-        savedModel = modelInput.trim()
+        savedModel = sanitizeModel(modelInput.trim())
         savedEndpoint = endpointInput.trim()
         if (llm.provider.id == LlmProvider.CUSTOM.id) {
             customAddress = endpointInput.trim()

@@ -8,14 +8,16 @@ data class ChatRequest(
     val model: String,
     val messages: List<ChatMessage>,
     val temperature: Double = 0.2,
-    @SerialName("max_tokens") val maxTokens: Int = 8192,
+    @SerialName("max_tokens") val maxTokens: Int = 4096,
     @SerialName("top_p") val topP: Double = 0.9
 )
 
 @Serializable
 data class ChatMessage(
     val role: String,
-    val content: String
+    // У части моделей (gpt-oss с «размышлением») в ответе content бывает null,
+    // поэтому поле nullable — иначе разбор ответа падал бы целиком.
+    val content: String? = null
 )
 
 @Serializable

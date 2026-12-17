@@ -1,6 +1,7 @@
 package com.audionotes.app.data.llm
 
 import com.audionotes.app.data.model.LectureType
+import com.audionotes.app.data.remote.ApiErrorParser
 import com.audionotes.app.data.remote.ChatMessage
 import com.audionotes.app.data.remote.ChatRequest
 import com.audionotes.app.data.remote.GroqApi
@@ -56,7 +57,8 @@ class SummaryGenerator(
             onStage(Stage.Part(index + 1, chunks.size))
             parts += chat(
                 system = PromptFactory.systemPrompt(type),
-                user = PromptFactory.chunkPrompt(index + 1, chunks.size, chunk)
+                user = PromptFactory.chunkPrompt(index + 1, chunks.size, chunk),
+                maxTokens = CHUNK_MAX_TOKENS
             )
         }
 
@@ -73,7 +75,8 @@ class SummaryGenerator(
                 } else {
                     chat(
                         system = PromptFactory.MERGE_SYSTEM_PROMPT,
-                        user = mergeUser(group, next.size + 1)
+                        user = mergeUser(group, next.size + 1),
+                        maxTokens = MERGE_MAX_TOKENS
                     )
                 }
             }
@@ -86,7 +89,8 @@ class SummaryGenerator(
         } else {
             chat(
                 system = PromptFactory.MERGE_SYSTEM_PROMPT,
-                user = mergeUser(merged, 1)
+                user = mergeUser(merged, 1),
+                maxTokens = MERGE_MAX_TOKENS
             ).trim()
         }
     }
@@ -119,13 +123,18 @@ class SummaryGenerator(
             ?: throw SummaryException("${provider.displayName} вернул пустой ответ")
     }
 
-    private suspend fun chat(system: String, user: String): String {
+    private suspend fun chat(
+        system: String,
+        user: String,
+        maxTokens: Int = CHUNK_MAX_TOKENS
+    ): String {
         val request = ChatRequest(
             model = effectiveModel,
             messages = listOf(
                 ChatMessage("system", system),
                 ChatMessage("user", user)
-            )
+            ),
+            maxTokens = maxTokens
         )
         val response = try {
             api.createChatCompletion(request)
@@ -144,20 +153,34 @@ class SummaryGenerator(
         return cleanUp(content)
     }
 
+    /**
+     * Превращает HTTP-ошибку в понятный текст.
+     *
+     * Причина ответа разбирается из тела: у Cloudflare, например, код 404
+     * означает не «модель не найдена», а «неверный Account ID», а 429 — что
+     * исчерпан бесплатный лимит в 10 000 нейронов в сутки. Без разбора тела
+     * пользователь видел только номер кода и не понимал, что делать.
+     */
     private fun describeHttpError(e: retrofit2.HttpException): String {
         val body = runCatching { e.response()?.errorBody()?.string() }.getOrNull()
-        val detail = body?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+        val reason = ApiErrorParser.extractMessage(body)
+        val detail = reason?.takeIf { it.isNotBlank() }?.let { ": $it" }.orEmpty()
         return when (e.code()) {
-            401 -> "Ключ ${provider.displayName} отклонён (401). Проверьте ключ в настройках."
+            400 -> "${provider.displayName} отклонил запрос (400)$detail"
+            401 -> "Ключ ${provider.displayName} отклонён (401)$detail. Проверьте ключ в настройках."
             403 -> if (provider.worksFromRussia) {
-                "Доступ к ${provider.displayName} запрещён (403). Проверьте ключ или регион аккаунта."
+                "Доступ к ${provider.displayName} запрещён (403)$detail. Проверьте ключ или регион аккаунта."
             } else {
-                "${provider.displayName} блокирует запросы из России (403). " +
+                "${provider.displayName} блокирует запросы из России (403)$detail. " +
                     "Выберите другого провайдера в настройках или используйте VPN."
             }
 
-            404 -> "Модель «$effectiveModel» не найдена у ${provider.displayName} (404). Проверьте название модели."
-            429 -> "Превышен лимит запросов ${provider.displayName} (429). Попробуйте позже."
+            404 -> "Модель «$effectiveModel» не найдена или неверный Account ID (404)$detail"
+            410 -> "Модель «$effectiveModel» убрана из каталога ${provider.displayName} (410)$detail. " +
+                "Выберите другую модель в настройках."
+            413 -> "Запрос слишком большой для ${provider.displayName} (413)$detail. " +
+                "Попробуйте запись покороче."
+            429 -> "Превышен лимит запросов к ${provider.displayName} (429)$detail"
             else -> "${provider.displayName} вернул ошибку ${e.code()}$detail"
         }
     }
@@ -223,5 +246,18 @@ class SummaryGenerator(
 
         /** Порог, после которого части объединяются итеративно. */
         const val MERGE_INPUT_LIMIT = 24_000
+
+        /**
+         * Сколько токенов ответа разрешено на одну часть.
+         *
+         * Cloudflare отныне применяет `max_tokens` буквально: если сумма
+         * «промпт + ответ» не влезает в контекстное окно модели, запрос
+         * падает с ошибкой. Поэтому лимит считаем от размера части, а не
+         * «сколько не жалко».
+         */
+        const val CHUNK_MAX_TOKENS = 4_096
+
+        /** Для объединения частей ответ нужен больше — там собирается весь конспект. */
+        const val MERGE_MAX_TOKENS = 8_192
     }
 }

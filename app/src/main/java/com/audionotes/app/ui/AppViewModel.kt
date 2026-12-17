@@ -108,6 +108,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             settings.model.collect { model ->
                 _llmSettings.update { it.copy(model = model) }
+                // Модель могла устареть: если в настройках осталась снятая
+                // Cloudflare-модель, молча меняем её на рабочую — иначе
+                // конспект не будет генерироваться вообще.
+                if (_llmSettings.value.provider == LlmProvider.CLOUDFLARE &&
+                    LlmProvider.isRetired(model.trim())
+                ) {
+                    val replacement = LlmProvider.CLOUDFLARE.defaultModel
+                    settings.setModel(replacement)
+                    _llmSettings.update { it.copy(model = replacement) }
+                }
             }
         }
         viewModelScope.launch {
@@ -542,6 +552,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     ): String? {
         if (provider.baseUrlRequired && endpoint.isBlank()) {
             return "Укажите адрес своего сервера в настройках, например http://192.168.1.10:11434/v1"
+        }
+        if (provider.needsAccountId && endpoint.isBlank()) {
+            return "Укажите Account ID Cloudflare в настройках: без него запрос уходит " +
+                "на несуществующий аккаунт, и конспект не создаётся."
         }
         return null
     }
