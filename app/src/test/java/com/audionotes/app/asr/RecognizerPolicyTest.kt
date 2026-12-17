@@ -56,6 +56,40 @@ class RecognizerPolicyTest {
     }
 
     @Test
+    fun `busy microphone does not break the engine`() {
+        // Микрофон занят всё время лекции: запись идёт параллельно с
+        // распознаванием. Это не поломка движка, и лимит жёстких сбоев
+        // он не тратит — иначе расшифровка умирала бы через несколько
+        // секунд после начала записи.
+        assertTrue(RecognizerPolicy.isSoftFailure(SpeechRecognizer.ERROR_AUDIO))
+        assertTrue(RecognizerPolicy.isUserVisible(SpeechRecognizer.ERROR_AUDIO))
+        assertTrue(RecognizerPolicy.indicatesBrokenEngine(SpeechRecognizer.ERROR_AUDIO))
+    }
+
+    @Test
+    fun `silence in the lecture is not a broken engine`() {
+        // Паузы в речи — норма для лекции: движок из-за них не меняется.
+        assertFalse(RecognizerPolicy.indicatesBrokenEngine(SpeechRecognizer.ERROR_NO_MATCH))
+        assertFalse(RecognizerPolicy.indicatesBrokenEngine(SpeechRecognizer.ERROR_SPEECH_TIMEOUT))
+        assertTrue(RecognizerPolicy.indicatesBrokenEngine(SpeechRecognizer.ERROR_CLIENT))
+        assertTrue(RecognizerPolicy.indicatesBrokenEngine(SpeechRecognizer.ERROR_SERVER))
+    }
+
+    @Test
+    fun `busy backoff grows but stays bounded`() {
+        val first = RecognizerPolicy.busyBackoffMs(0)
+        val second = RecognizerPolicy.busyBackoffMs(1)
+        val third = RecognizerPolicy.busyBackoffMs(2)
+
+        assertTrue("Пауза должна расти", second > first)
+        assertTrue("Пауза должна расти", third > second)
+        assertTrue(
+            "Пауза не должна быть безграничной",
+            RecognizerPolicy.busyBackoffMs(50) <= RecognizerPolicy.MAX_BACKOFF_MS
+        )
+    }
+
+    @Test
     fun `backoff grows but stays bounded`() {
         val first = RecognizerPolicy.backoffMs(0)
         val second = RecognizerPolicy.backoffMs(1)

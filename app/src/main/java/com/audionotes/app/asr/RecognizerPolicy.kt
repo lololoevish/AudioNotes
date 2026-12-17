@@ -46,12 +46,58 @@ object RecognizerPolicy {
         else -> false
     }
 
-    /** Мягкие ошибки: движок жив, просто в этот раз ничего не расслышал. */
-    fun isSoftFailure(error: Int): Boolean = error == SpeechRecognizer.ERROR_NO_MATCH ||
-        error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
+    /**
+     * Мягкие ошибки: движок жив, это не поломка.
+     *
+     * `ERROR_AUDIO` («микрофон занят») здесь принципиален: приложение держит
+     * микрофон через `MediaRecorder` всё время лекции, поэтому конфликт может
+     * длиться всю запись. Раньше он считался жёстким сбоем, и после девяти
+     * таких ошибок подряд живая расшифровка умирала на весь остаток пары.
+     */
+    fun isSoftFailure(error: Int): Boolean = when (error) {
+        SpeechRecognizer.ERROR_NO_MATCH,
+        SpeechRecognizer.ERROR_SPEECH_TIMEOUT,
+        SpeechRecognizer.ERROR_AUDIO -> true
 
-    /** Показывать ли ошибку пользователю: «речь не распознана» — это не сбой. */
-    fun isUserVisible(error: Int): Boolean = !isSoftFailure(error)
+        else -> false
+    }
+
+    /**
+     * Показывать ли ошибку пользователю.
+     *
+     * «Речь не распознана» и «речь не обнаружена» — это не сбой, о них молчим.
+     * А вот «микрофон занят» показать надо: это единственная подсказка, что
+     * распознавание не идёт.
+     */
+    fun isUserVisible(error: Int): Boolean = when (error) {
+        SpeechRecognizer.ERROR_NO_MATCH,
+        SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> false
+
+        else -> true
+    }
+
+    /**
+     * Пауза перед следующей попыткой, когда микрофон занят.
+     *
+     * Отдельная шкала: конфликт микрофона длится долго, и долбить движок
+     * каждые 400 мс бессмысленно — пауза растёт так же, как при жёстких
+     * сбоях, но счётчик не общий с ним.
+     */
+    fun busyBackoffMs(busyFailures: Int): Long = backoffMs(busyFailures.coerceIn(0, 4))
+
+    /**
+     * Ошибки, которые говорят о поломке движка.
+     *
+     * «Речь не распознана» и «речь не обнаружена» — это обычная тишина в
+     * лекции, а не поломка. По ним движок не меняется: иначе после трёх
+     * пауз приложение переключалось бы с движка на движок без причины.
+     */
+    fun indicatesBrokenEngine(error: Int): Boolean = when (error) {
+        SpeechRecognizer.ERROR_NO_MATCH,
+        SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> false
+
+        else -> true
+    }
 
     /** Единственная ошибка, из которой нельзя выйти: нет доступа к микрофону. */
     fun isFatal(error: Int): Boolean = error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS

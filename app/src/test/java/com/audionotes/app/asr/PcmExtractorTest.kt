@@ -3,6 +3,7 @@ package com.audionotes.app.asr
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.ByteArrayOutputStream
 import kotlin.math.sin
 
 /**
@@ -113,24 +114,41 @@ class PcmExtractorTest {
     }
 
     @Test
-    fun `wav header describes mono 16 kHz pcm`() {
-        val header = PcmExtractor.wavHeader(dataLength = 320_000)
+    fun `pcm writer writes exactly two bytes per sample`() {
+        // Регрессия: сэмпл раньше писался одним байтом (write(int) пишет
+        // один байт, а не четыре), и распознаватель получал шум вместо речи.
+        val out = ByteArrayOutputStream()
+        val writer = PcmWriter(out)
 
-        assertEquals(44, header.size)
-        assertEquals("RIFF", String(header, 0, 4))
-        assertEquals("WAVE", String(header, 8, 4))
-        assertEquals("data", String(header, 36, 4))
+        writer.write(1000)
+        writer.write(-1)
+        writer.write(32767)
 
-        val channels = header[22].toInt() and 0xFF
-        val sampleRate = (header[24].toInt() and 0xFF) or
-            ((header[25].toInt() and 0xFF) shl 8) or
-            ((header[26].toInt() and 0xFF) shl 16) or
-            ((header[27].toInt() and 0xFF) shl 24)
-        val bitsPerSample = header[34].toInt() and 0xFF
+        val bytes = out.toByteArray()
+        assertEquals("Два байта на сэмпл", 6, bytes.size)
+        assertEquals("Счётчик байтов должен совпадать с размером файла", 6L, writer.bytesWritten)
 
-        assertEquals("Должен быть один канал", 1, channels)
-        assertEquals("Ожидается 16 кГц", 16_000, sampleRate)
-        assertEquals("Ожидается 16 бит", 16, bitsPerSample)
+        assertEquals(0xE8.toByte(), bytes[0])
+        assertEquals(0x03.toByte(), bytes[1])
+        assertEquals(0xFF.toByte(), bytes[2])
+        assertEquals(0xFF.toByte(), bytes[3])
+        assertEquals(0xFF.toByte(), bytes[4])
+        assertEquals(0x7F.toByte(), bytes[5])
+    }
+
+    @Test
+    fun `written pcm matches the resampled samples byte for byte`() {
+        val pcm = pcmOf(samples = 4_410, frequency = 440.0, rate = 44_100)
+        val resampled = PcmExtractor.resampleToMono16k(pcm, sourceRate = 44_100, channels = 1)
+
+        val out = ByteArrayOutputStream()
+        val writer = PcmWriter(out)
+        resampled.toShortArray().forEach { writer.write(it) }
+
+        assertTrue(
+            "Записанные байты должны совпадать с пересчитанными сэмплами",
+            out.toByteArray().contentEquals(resampled)
+        )
     }
 
     // ---------------------------------------------------------------- helpers

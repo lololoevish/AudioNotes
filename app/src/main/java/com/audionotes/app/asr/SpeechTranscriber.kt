@@ -71,8 +71,14 @@ class SpeechTranscriber(private val context: Context) {
     private var recognizer: SpeechRecognizer? = null
     private var running = false
 
-    /** Число неудач подряд — влияет на паузу и на решение переключить движок. */
+    /** Жёсткие сбои подряд — по ним решаем, не пора ли сдаться. */
     private var consecutiveFailures = 0
+    /** Ошибки подряд, кроме «тишины» — по ним решаем, не пора ли сменить движок. */
+    private var consecutiveErrors = 0
+    /** Сколько раз подряд микрофон был занят — влияет на паузу между попытками. */
+    private var busyFailures = 0
+    /** Последняя ошибка, о которой уже сообщили пользователю. */
+    private var lastReportedError: Int? = null
     private var sessionCount = 0
     private var recognizedChars = 0
     private var lastError: Int? = null
@@ -118,6 +124,9 @@ class SpeechTranscriber(private val context: Context) {
         if (running) return
         running = true
         consecutiveFailures = 0
+        consecutiveErrors = 0
+        busyFailures = 0
+        lastReportedError = null
         handler.post {
             val rec = ensureRecognizer()
             if (rec == null) {
@@ -227,10 +236,13 @@ class SpeechTranscriber(private val context: Context) {
                 recognizedChars += text.length
                 onText?.invoke(text)
             }
-            // Движок отработал нормально — счётчик неудач обнуляем,
+            // Движок отработал нормально — счётчики обнуляем,
             // иначе за длинную лекцию наберётся сорок «пустых» сессий
             // и расшифровка выключится на середине.
             consecutiveFailures = 0
+            consecutiveErrors = 0
+            busyFailures = 0
+            lastReportedError = null
             publishDiagnostics()
             if (running) restart(RecognizerPolicy.SUCCESS_BACKOFF_MS)
         }
@@ -243,6 +255,8 @@ class SpeechTranscriber(private val context: Context) {
                 .orEmpty()
             if (text.isNotEmpty()) {
                 consecutiveFailures = 0
+                consecutiveErrors = 0
+                lastReportedError = null
                 onPartial?.invoke(text)
                 publishDiagnostics()
             }
@@ -269,15 +283,22 @@ class SpeechTranscriber(private val context: Context) {
             return
         }
 
+        // «Просто тишина» — движок при этом жив, и в счётчик поломок он не идёт.
+        if (RecognizerPolicy.indicatesBrokenEngine(error)) {
+            consecutiveErrors++
+        }
+
         // On-device движок не тянет русский или отвалился — переходим
         // на системный (голосовой ввод клавиатуры), он работает шире.
         if (!forcedSystemEngine && mode == Mode.ON_DEVICE &&
             (RecognizerPolicy.requiresEngineFallback(error) ||
-                consecutiveFailures + 1 >= RecognizerPolicy.ON_DEVICE_FAILURES_BEFORE_FALLBACK)
+                consecutiveErrors >= RecognizerPolicy.ON_DEVICE_FAILURES_BEFORE_FALLBACK)
         ) {
             forcedSystemEngine = true
             destroyRecognizer()
             consecutiveFailures = 0
+            consecutiveErrors = 0
+            busyFailures = 0
             publishDiagnostics()
             onFailure?.invoke("Офлайн-распознавание недоступно, переключаюсь на системный движок")
             restart(RecognizerPolicy.SUCCESS_BACKOFF_MS)
@@ -290,7 +311,10 @@ class SpeechTranscriber(private val context: Context) {
         }
 
         if (RecognizerPolicy.isSoftFailure(error)) {
-            // «Речь не распознана» / «таймаут» — это не сбой движка.
+            // «Речь не распознана», таймаут или занятый микрофон — движок цел,
+            // лимит жёстких сбоев не тратим. Раньше «микрофон занят» попадал
+            // в этот счётчик, и через девять таких ошибок расшифровка
+            // выключалась на весь остаток лекции.
             consecutiveFailures = 0
         } else {
             consecutiveFailures++
@@ -302,11 +326,23 @@ class SpeechTranscriber(private val context: Context) {
             }
         }
 
-        if (RecognizerPolicy.isUserVisible(error)) {
+        // Одно и то же сообщение не показываем каждый раз: при занятом
+        // микрофоне иначе пользователь получит сотню одинаковых уведомлений.
+        if (RecognizerPolicy.isUserVisible(error) && error != lastReportedError) {
+            lastReportedError = error
             onFailure?.invoke(describeError(error))
         }
         publishDiagnostics()
-        restart(RecognizerPolicy.backoffMs(consecutiveFailures))
+
+        val delay = if (error == SpeechRecognizer.ERROR_AUDIO) {
+            // Микрофон занят всё время лекции — долбить движок бессмысленно,
+            // пауза растёт.
+            RecognizerPolicy.busyBackoffMs(busyFailures++)
+        } else {
+            busyFailures = 0
+            RecognizerPolicy.backoffMs(consecutiveFailures)
+        }
+        restart(delay)
     }
 
     private fun restart(delayMs: Long) {
@@ -375,7 +411,10 @@ class SpeechTranscriber(private val context: Context) {
             return
         }
 
-        val collected = StringBuilder()
+        // Частичный результат и финальный — это один и тот же текст,
+        // поэтому храним их раздельно, а показываем только финальный.
+        var partialText = ""
+        var finalText = ""
         var finished = false
 
         val testListener = object : RecognitionListener {
@@ -390,13 +429,14 @@ class SpeechTranscriber(private val context: Context) {
                 finished = true
                 runCatching { recognizer?.destroy() }
                 recognizer = null
+                val heard = finalText.ifBlank { partialText }
                 onResult(
                     SelfTestReport(
                         engineAvailable = true,
                         onDeviceAvailable = onDeviceAvailable,
                         mode = mode,
                         isLocal = mode == Mode.ON_DEVICE,
-                        recognizedText = collected.toString(),
+                        recognizedText = heard,
                         errorText = describeError(error)
                     )
                 )
@@ -410,17 +450,18 @@ class SpeechTranscriber(private val context: Context) {
                     ?.joinToString(" ")
                     ?.trim()
                     .orEmpty()
-                if (text.isNotEmpty()) collected.append(text)
+                if (text.isNotEmpty()) finalText = text
                 runCatching { recognizer?.destroy() }
                 recognizer = null
+                val heard = finalText.ifBlank { partialText }
                 onResult(
                     SelfTestReport(
                         engineAvailable = true,
                         onDeviceAvailable = onDeviceAvailable,
                         mode = mode,
                         isLocal = mode == Mode.ON_DEVICE,
-                        recognizedText = collected.toString(),
-                        errorText = if (collected.isBlank()) "Ничего не распознано" else null
+                        recognizedText = heard,
+                        errorText = if (heard.isBlank()) "Ничего не распознано" else null
                     )
                 )
             }
@@ -431,7 +472,7 @@ class SpeechTranscriber(private val context: Context) {
                     ?.firstOrNull()
                     ?.trim()
                     .orEmpty()
-                if (text.isNotEmpty()) collected.append(text)
+                if (text.isNotEmpty()) partialText = text
             }
 
             override fun onEvent(eventType: Int, params: Bundle?) = Unit
@@ -506,7 +547,7 @@ class SpeechTranscriber(private val context: Context) {
                         onDeviceAvailable = onDeviceAvailable,
                         mode = mode,
                         isLocal = mode == Mode.ON_DEVICE,
-                        recognizedText = collected.toString(),
+                        recognizedText = finalText.ifBlank { partialText },
                         errorText = "Движок не ответил за ${timeoutMs / 1000} с. " +
                             "Скажите что-нибудь в микрофон и повторите проверку."
                     )
@@ -522,7 +563,7 @@ class SpeechTranscriber(private val context: Context) {
      *
      * Распознаватель умеет читать только «сырой» PCM 16 кГц моно из
      * файлового дескриптора, поэтому запись (AAC/M4A) сначала декодируется
-     * в WAV — иначе на вход подаётся мусор.
+     * в PCM — иначе на вход подаётся мусор.
      *
      * Декодирование идёт в фоновом потоке: для часовой записи это минуты
      * работы, на главном потоке получился бы ANR.
@@ -538,8 +579,8 @@ class SpeechTranscriber(private val context: Context) {
                 return@launch
             }
 
-            val pcmFile = File(context.cacheDir, "transcribe_${System.currentTimeMillis()}.wav")
-            val extracted = PcmExtractor.extractToWav(file, pcmFile)
+            val pcmFile = File(context.cacheDir, "transcribe_${System.currentTimeMillis()}.pcm")
+            val extracted = PcmExtractor.extractToPcm(file, pcmFile)
             if (!extracted) {
                 runCatching { pcmFile.delete() }
                 onError("Не удалось подготовить аудио для распознавания")
@@ -548,63 +589,158 @@ class SpeechTranscriber(private val context: Context) {
 
             // Создание и запуск распознавателя — только на главном потоке.
             withContext(Dispatchers.Main) {
-                startFileRecognition(pcmFile, onResult, onError)
+                FileRecognition(pcmFile, onResult, onError).start()
             }
         }
     }
 
-    /** Запуск распознавания по подготовленному PCM-файлу (главный поток). */
-    private fun startFileRecognition(
-        pcmFile: File,
-        onResult: (String) -> Unit,
-        onError: (String) -> Unit
+    /**
+     * Один проход распознавания файла: свой движок, свой таймер ожидания,
+     * своя очистка ресурсов.
+     *
+     * Движков два: сначала офлайн (Android 12+), а если он недоступен или
+     * не справился — системный. Раньше путь был закрыт целиком: без
+     * on-device-движка запись, которая уже лежала на диске, разобрать было
+     * нечем.
+     */
+    private inner class FileRecognition(
+        private val pcmFile: File,
+        private val onResult: (String) -> Unit,
+        private val onError: (String) -> Unit
     ) {
-        val descriptor = try {
-            ParcelFileDescriptor.open(pcmFile, ParcelFileDescriptor.MODE_READ_ONLY)
-        } catch (e: Exception) {
-            runCatching { pcmFile.delete() }
-            onError("Не удалось открыть аудиофайл")
-            return
+
+        private val engines: List<() -> SpeechRecognizer> = listOf(
+            { SpeechRecognizer.createOnDeviceSpeechRecognizer(context) },
+            { SpeechRecognizer.createSpeechRecognizer(context) }
+        )
+
+        private var descriptor: ParcelFileDescriptor? = null
+        private var recognizer: SpeechRecognizer? = null
+        private var intent: Intent? = null
+        private var engineIndex = 0
+        private var finished = false
+        private var watchdog: Runnable? = null
+        private var startError: String? = null
+
+        fun start() {
+            val opened = try {
+                ParcelFileDescriptor.open(pcmFile, ParcelFileDescriptor.MODE_READ_ONLY)
+            } catch (e: Exception) {
+                runCatching { pcmFile.delete() }
+                onError("Не удалось открыть аудиофайл")
+                return
+            }
+            descriptor = opened
+
+            val request = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(
+                    RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                    RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
+                )
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ru-RU")
+                // Частичные результаты нужны для контроля: пока движок что-то
+                // выдаёт, значит он жив, и таймер ожидания сбрасывается.
+                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
+                putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, opened)
+                // Явно сообщаем формат потока, иначе распознаватель угадывает его сам.
+                putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
+                putExtra(
+                    RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE,
+                    PcmExtractor.TARGET_SAMPLE_RATE
+                )
+                putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, 1)
+                putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+            }
+            intent = request
+
+            if (startEngine(0)) return
+            if (startEngine(1)) return
+
+            release()
+            onError(
+                if (startError != null) {
+                    "Устройство не поддерживает распознавание из файла: $startError"
+                } else {
+                    "Офлайн-распознавание недоступно на этом устройстве"
+                }
+            )
         }
 
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ru-RU")
-            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
-            putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, descriptor)
-            // Явно сообщаем формат потока, иначе распознаватель угадывает его сам.
-            putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
-            putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE, PcmExtractor.TARGET_SAMPLE_RATE)
-            putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, 1)
+        /** Создаёт движок [index] и запускает чтение файла. */
+        private fun startEngine(index: Int): Boolean {
+            if (index >= engines.size) return false
+            engineIndex = index
+
+            runCatching { recognizer?.destroy() }
+            recognizer = null
+
+            val created = try {
+                engines[index]()
+            } catch (e: Exception) {
+                null
+            } ?: return false
+
+            created.setRecognitionListener(listener)
+            recognizer = created
+
+            val intent = intent ?: return false
+            return try {
+                created.startListening(intent)
+                armWatchdog()
+                true
+            } catch (e: Exception) {
+                startError = e.message
+                runCatching { created.destroy() }
+                recognizer = null
+                false
+            }
         }
 
-        val rec = try {
-            SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
-        } catch (e: Exception) {
-            runCatching { descriptor.close() }
-            runCatching { pcmFile.delete() }
-            onError("Офлайн-распознавание недоступно на этом устройстве")
-            return
+        /** Если движок замолчал — считаем, что он завис. */
+        private fun armWatchdog() {
+            watchdog?.let { handler.removeCallbacks(it) }
+            val task = Runnable {
+                finishOnce {
+                    onError("Распознаватель перестал отвечать — разбор записи не удался")
+                }
+            }
+            watchdog = task
+            handler.postDelayed(task, FILE_STALL_TIMEOUT_MS)
+        }
+
+        private fun finishOnce(block: () -> Unit) {
+            if (finished) return
+            finished = true
+            release()
+            block()
         }
 
         // Дескриптор и временный файл закрываем вместе с распознавателем,
         // иначе утекает файловый дескриптор.
-        val release = {
-            runCatching { rec.destroy() }
-            runCatching { descriptor.close() }
+        private fun release() {
+            runCatching { watchdog?.let { handler.removeCallbacks(it) } }
+            watchdog = null
+            runCatching { recognizer?.destroy() }
+            recognizer = null
+            runCatching { descriptor?.close() }
+            descriptor = null
             runCatching { pcmFile.delete() }
         }
 
-        rec.setRecognitionListener(object : RecognitionListener {
-            override fun onReadyForSpeech(params: Bundle?) = Unit
-            override fun onBeginningOfSpeech() = Unit
-            override fun onRmsChanged(rmsdB: Float) = Unit
+        private val listener = object : RecognitionListener {
+            override fun onReadyForSpeech(params: Bundle?) = armWatchdog()
+            override fun onBeginningOfSpeech() = armWatchdog()
+            override fun onRmsChanged(rmsdB: Float) = armWatchdog()
             override fun onBufferReceived(buffer: ByteArray?) = Unit
-            override fun onEndOfSpeech() = Unit
+            override fun onEndOfSpeech() = armWatchdog()
 
             override fun onError(error: Int) {
-                release()
-                onError(describeError(error))
+                // Офлайн-движок не справился — пробуем системный, он тоже
+                // умеет читать файл.
+                if (engineIndex == 0 && startEngine(1)) return
+                finishOnce { onError(describeError(error)) }
             }
 
             override fun onResults(results: Bundle?) {
@@ -613,18 +749,24 @@ class SpeechTranscriber(private val context: Context) {
                     ?.joinToString(" ")
                     ?.trim()
                     .orEmpty()
-                release()
-                if (text.isEmpty()) onError("Речь не распознана") else onResult(text)
+                finishOnce {
+                    if (text.isEmpty()) onError("Речь не распознана") else onResult(text)
+                }
             }
 
-            override fun onPartialResults(partialResults: Bundle?) = Unit
+            override fun onPartialResults(partialResults: Bundle?) = armWatchdog()
             override fun onEvent(eventType: Int, params: Bundle?) = Unit
-        })
+        }
+    }
 
-        runCatching { rec.startListening(intent) }
-            .onFailure {
-                release()
-                onError("Устройство не поддерживает распознавание из файла")
-            }
+    companion object {
+        /**
+         * Сколько ждать ответа распознавателя, читающего файл.
+         *
+         * Если движок молчит дольше — он завис. Без этого приложение
+         * навсегда оставалось бы на экране «Распознавание аудио…»:
+         * ни ошибки, ни кнопки «Повторить».
+         */
+        private const val FILE_STALL_TIMEOUT_MS = 45_000L
     }
 }

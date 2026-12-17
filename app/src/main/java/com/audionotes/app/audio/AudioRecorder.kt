@@ -37,7 +37,12 @@ class AudioRecorder(private val context: Context) {
         }
 
         instance.apply {
-            setAudioSource(MediaRecorder.AudioSource.MIC)
+            // VOICE_RECOGNITION, а не MIC: это тот же источник, который
+            // использует сам распознаватель речи. Он не включает AGC и
+            // шумоподавление (для распознавания это плюс) и заметно реже
+            // конфликтует с микрофоном, который в это же время держит
+            // SpeechRecognizer.
+            setAudioSource(MediaRecorder.AudioSource.VOICE_RECOGNITION)
             setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
             setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
             setAudioSamplingRate(44_100)
@@ -67,14 +72,5 @@ class AudioRecorder(private val context: Context) {
         } finally {
             runCatching { instance.release() }
         }
-    }
-
-    fun cancel() {
-        val instance = recorder ?: return
-        recorder = null
-        runCatching { instance.stop() }
-        runCatching { instance.release() }
-        currentFile?.delete()
-        currentFile = null
     }
 }

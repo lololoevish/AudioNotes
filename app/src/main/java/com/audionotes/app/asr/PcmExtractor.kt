@@ -3,43 +3,47 @@ package com.audionotes.app.asr
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
+import java.io.BufferedOutputStream
 import java.io.File
-import java.io.RandomAccessFile
+import java.io.FileOutputStream
+import java.io.OutputStream
 
 /**
- * Декодирует запись (AAC/M4A) в «сырой» PCM 16 кГц моно 16 бит и упаковывает
- * его в WAV.
+ * Декодирует запись (AAC/M4A) в «сырой» PCM 16 кГц моно 16 бит.
  *
  * Зачем это нужно: распознаватель, читающий файл через
  * `EXTRA_AUDIO_SOURCE`, понимает только линейный PCM. Если подать ему
  * контейнер M4A, он получит мусор вместо речи — поэтому запись сначала
  * декодируется, а уже потом распознаётся.
  *
+ * Файл получается **без заголовка**. Формат потока распознавателю и так
+ * сообщается отдельными параметрами (`EXTRA_AUDIO_SOURCE_ENCODING`,
+ * `EXTRA_AUDIO_SOURCE_SAMPLING_RATE`, `EXTRA_AUDIO_SOURCE_CHANNEL_COUNT`),
+ * поэтому контейнер WAV тут только мешает: его 44 байта ушли бы в
+ * распознаватель как «звук».
+ *
  * Важно: поток обрабатывается **по частям**, без буферизации целиком.
  * Час лекции в 44,1 кГц — это 317 МБ PCM; при буферизации всего файла
  * телефон уходил бы в OutOfMemoryError. Поэтому декодер отдаёт данные
  * порциями, а [StreamingResampler] сразу пересчитывает их в 16 кГц
- * и пишет в WAV.
+ * и пишет в файл через [PcmWriter].
  *
- * Логика пересчёта (resample) вынесена в отдельные чистые функции —
- * их можно проверить юнит-тестами без телефона.
+ * Логика пересчёта (resample) и записи байтов вынесены в отдельные чистые
+ * функции — их можно проверить юнит-тестами без телефона.
  */
 object PcmExtractor {
 
     /** Частота, которую ожидает распознаватель. */
     const val TARGET_SAMPLE_RATE = 16_000
 
-    /** Размер WAV-заголовка в байтах. */
-    private const val WAV_HEADER_SIZE = 44
-
     /**
-     * Конвертирует [source] в WAV 16 кГц моно и кладёт результат в [out].
+     * Конвертирует [source] в PCM 16 кГц моно 16 бит и кладёт результат в [out].
      * Возвращает false, если декодирование не удалось.
      */
-    fun extractToWav(source: File, out: File): Boolean {
+    fun extractToPcm(source: File, out: File): Boolean {
         val extractor = MediaExtractor()
         var codec: MediaCodec? = null
-        var output: RandomAccessFile? = null
+        var output: OutputStream? = null
         try {
             extractor.setDataSource(source.absolutePath)
 
@@ -65,13 +69,10 @@ object PcmExtractor {
             codec.configure(format, null, null, 0)
             codec.start()
 
-            output = RandomAccessFile(out, "rw")
-            output.setLength(0)
-            // Заголовок пока с placeholder-размером — перепишем в конце.
-            output.write(wavHeader(0))
+            output = BufferedOutputStream(FileOutputStream(out))
+            val writer = PcmWriter(output)
 
             val resampler = StreamingResampler(sourceRate, channels)
-            var dataBytes = 0L
             val chunk = ByteArray(64 * 1024)
             val bufferInfo = MediaCodec.BufferInfo()
             var inputDone = false
@@ -82,15 +83,23 @@ object PcmExtractor {
                     val inputIndex = codec.dequeueInputBuffer(10_000)
                     if (inputIndex >= 0) {
                         val inputBuffer = codec.getInputBuffer(inputIndex)
-                        val size = if (inputBuffer == null) -1 else extractor.readSampleData(inputBuffer, 0)
-                        if (size < 0) {
+                        if (inputBuffer == null) {
+                            // Буфера нет — сигналим конец потока, чтобы не зациклиться.
                             codec.queueInputBuffer(
                                 inputIndex, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM
                             )
                             inputDone = true
                         } else {
-                            codec.queueInputBuffer(inputIndex, 0, size, extractor.sampleTime, 0)
-                            extractor.advance()
+                            val size = extractor.readSampleData(inputBuffer, 0)
+                            if (size < 0) {
+                                codec.queueInputBuffer(
+                                    inputIndex, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM
+                                )
+                                inputDone = true
+                            } else {
+                                codec.queueInputBuffer(inputIndex, 0, size, extractor.sampleTime, 0)
+                                extractor.advance()
+                            }
                         }
                     }
                 }
@@ -102,9 +111,7 @@ object PcmExtractor {
                         outputBuffer.position(bufferInfo.offset)
                         val read = minOf(bufferInfo.size, chunk.size)
                         outputBuffer.get(chunk, 0, read)
-                        dataBytes += resampler.accept(chunk, read) { sample ->
-                            output.write(sample.toInt())
-                        }
+                        resampler.accept(chunk, read) { sample -> writer.write(sample) }
                     }
                     codec.releaseOutputBuffer(outputIndex, false)
                     if (bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
@@ -113,18 +120,10 @@ object PcmExtractor {
                 }
             }
 
-            if (dataBytes <= 0) return false
-
             // Последние сэмплы, для которых не хватило «будущего» кадра.
-            dataBytes += resampler.flush { sample ->
-                output.write(sample.toInt())
-            }
-            if (dataBytes <= 0) return false
+            resampler.flush { sample -> writer.write(sample) }
 
-            // Переписываем заголовок с настоящими размерами.
-            output.seek(0)
-            output.write(wavHeader(dataBytes.toInt()))
-            return true
+            return writer.bytesWritten > 0
         } catch (e: Exception) {
             return false
         } finally {
@@ -169,45 +168,27 @@ object PcmExtractor {
         }
         return out
     }
+}
 
-    /** Заголовок WAV (44 байта) для моно PCM 16 бит. */
-    fun wavHeader(dataLength: Int): ByteArray {
-        val byteRate = TARGET_SAMPLE_RATE * 2
-        val header = ByteArray(WAV_HEADER_SIZE)
-        var offset = 0
+/**
+ * Пишет 16-битные сэмплы в поток в little-endian — ровно два байта на сэмпл.
+ *
+ * Вынесено отдельно, чтобы запись байтов можно было проверить юнит-тестом.
+ * Именно здесь раньше терялся старший байт сэмпла: `RandomAccessFile.write(int)`
+ * по контракту пишет **один** байт, а не четыре, поэтому поток уезжал на байт
+ * и распознаватель получал шум вместо речи.
+ */
+internal class PcmWriter(private val out: OutputStream) {
 
-        fun putString(value: String) {
-            value.toByteArray(Charsets.US_ASCII).copyInto(header, offset)
-            offset += value.length
-        }
+    /** Сколько байт записано. */
+    var bytesWritten: Long = 0
+        private set
 
-        fun putInt(value: Int) {
-            header[offset++] = (value and 0xFF).toByte()
-            header[offset++] = ((value shr 8) and 0xFF).toByte()
-            header[offset++] = ((value shr 16) and 0xFF).toByte()
-            header[offset++] = ((value shr 24) and 0xFF).toByte()
-        }
-
-        fun putShort(value: Int) {
-            header[offset++] = (value and 0xFF).toByte()
-            header[offset++] = ((value shr 8) and 0xFF).toByte()
-        }
-
-        putString("RIFF")
-        putInt(36 + dataLength)
-        putString("WAVE")
-        putString("fmt ")
-        putInt(16)
-        putShort(1) // PCM
-        putShort(1) // моно
-        putInt(TARGET_SAMPLE_RATE)
-        putInt(byteRate)
-        putShort(2) // блок выравнивания
-        putShort(16) // бит на сэмпл
-        putString("data")
-        putInt(dataLength)
-
-        return header
+    fun write(sample: Short) {
+        val value = sample.toInt()
+        out.write(value and 0xFF)
+        out.write((value shr 8) and 0xFF)
+        bytesWritten += 2
     }
 }
 

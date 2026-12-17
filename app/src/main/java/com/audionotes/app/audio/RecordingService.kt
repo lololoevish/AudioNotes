@@ -58,10 +58,28 @@ class RecordingService : Service() {
 
     override fun onDestroy() {
         ticker?.cancel()
+        ticker = null
         transcriber?.stop()
-        recorder?.cancel()
         transcriber = null
+
+        val current = recorder
         recorder = null
+        if (current != null) {
+            // Сервис убили посреди лекции (система или менеджер батареи).
+            // Файл не удаляем, а сохраняем: иначе вся запись пропала бы
+            // из-за того, что система решила выгрузить процесс.
+            val file = current.stop()
+            if (file != null) {
+                RecordingBus.onFinished(
+                    RecordingState.Finished(
+                        audioPath = file.absolutePath,
+                        transcript = committed.toString().trim(),
+                        durationSec = elapsedSec
+                    )
+                )
+            }
+        }
+
         scope.cancel()
         super.onDestroy()
     }
