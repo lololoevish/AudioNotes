@@ -17,7 +17,7 @@ class SummaryException(message: String, cause: Throwable? = null) : Exception(me
  * Генератор конспекта через OpenAI-совместимый API выбранного провайдера.
  *
  * Длинные лекции разбиваются на части, каждая обрабатывается отдельным запросом,
- * затем части объединяются финальным запросом (см. PRD, раздел 10).
+ * затем части объединяются финальным запросом (см. PRD, раздел 10.3).
  */
 class SummaryGenerator(
     private val api: GroqApi,

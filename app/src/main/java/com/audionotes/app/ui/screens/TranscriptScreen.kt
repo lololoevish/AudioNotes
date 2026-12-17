@@ -28,7 +28,7 @@ import com.audionotes.app.data.local.RecordingEntity
 
 /**
  * Экран правки расшифровки: пользователь может поправить формулы и термины
- * перед отправкой в LLM (см. PRD, раздел 10).
+ * перед отправкой в LLM (см. PRD, раздел 4 — «Проверка расшифровки»).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

@@ -3,7 +3,7 @@ package com.audionotes.app.data.remote
 import com.audionotes.app.data.model.LectureType
 
 /**
- * Промпты LLM. Системные промпты точно соответствуют PRD (раздел 9).
+ * Промпты LLM. Системные промпты точно соответствуют PRD (раздел 10).
  */
 object PromptFactory {
 
