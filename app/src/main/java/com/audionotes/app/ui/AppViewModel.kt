@@ -300,12 +300,20 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 fail(id, message)
                 return@launch
             }
-            val generator: SummaryGenerator = ServiceLocator.summaryGenerator(
-                provider = config.provider,
-                apiKey = config.apiKey,
-                model = config.model,
-                endpoint = config.endpoint
-            )
+            // Создание генератора тоже может бросить исключение (например, если
+            // в адресе сервера опечатка) — тогда его нужно поймать здесь, иначе
+            // исключение уйдёт из корутины и уронит приложение.
+            val generator: SummaryGenerator = runCatching {
+                ServiceLocator.summaryGenerator(
+                    provider = config.provider,
+                    apiKey = config.apiKey,
+                    model = config.model,
+                    endpoint = config.endpoint
+                )
+            }.getOrElse { error ->
+                fail(id, "Не удалось создать подключение к LLM: ${error.message ?: "проверьте адрес сервера"}")
+                return@launch
+            }
             _uiState.update {
                 it.copy(
                     processing = ProcessingState(
@@ -363,6 +371,24 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun retry(id: String) {
         viewModelScope.launch {
             val entity = repository.get(id) ?: return@launch
+
+            // Если расшифровки нет (например, распознавание упало), повторять
+            // генерацию бессмысленно — нужно заново распознать запись.
+            if (entity.transcript.isBlank()) {
+                repository.updateStatus(id, com.audionotes.app.data.model.RecordingStatus.TRANSCRIBING)
+                _uiState.update {
+                    it.copy(
+                        processing = ProcessingState(
+                            recordingId = id,
+                            step = ProcessingStep.TRANSCRIBING,
+                            audioPath = entity.audioFilePath
+                        )
+                    )
+                }
+                transcribe(id, entity.type)
+                return@launch
+            }
+
             repository.updateStatus(id, com.audionotes.app.data.model.RecordingStatus.TRANSCRIBING)
             _uiState.update {
                 it.copy(
@@ -375,6 +401,53 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             generate(id)
+        }
+    }
+
+    /**
+     * Повторная локальная расшифровка записи из файла.
+     *
+     * Живая расшифровка может быть неполной (движок терял фрагменты), а
+     * локальный разбор файла (Android 12+, on-device) даёт текст целиком
+     * и без сети. Заодно это способ переразобрать запись, если сомневаетесь
+     * в качестве распознавания.
+     */
+    fun transcribeFromFile(id: String) {
+        viewModelScope.launch {
+            val entity = repository.get(id) ?: return@launch
+            val file = entity.audioFilePath?.let { File(it) }
+            if (file == null || !file.exists()) {
+                fail(id, "Аудиофайл не найден")
+                return@launch
+            }
+
+            _uiState.update {
+                it.copy(
+                    processing = ProcessingState(
+                        recordingId = id,
+                        step = ProcessingStep.TRANSCRIBING,
+                        audioPath = entity.audioFilePath
+                    )
+                )
+            }
+
+            transcribeFile(file)
+                .onSuccess { text ->
+                    repository.updateTranscript(id, text)
+                    _uiState.update {
+                        it.copy(
+                            processing = ProcessingState(
+                                recordingId = id,
+                                step = ProcessingStep.AWAITING_DECISION,
+                                audioPath = entity.audioFilePath,
+                                transcript = text
+                            )
+                        )
+                    }
+                }
+                .onFailure { error ->
+                    fail(id, error.message ?: "Не удалось распознать запись")
+                }
         }
     }
 
@@ -424,7 +497,20 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 onResult(Result.failure(IllegalStateException(problem)))
                 return@launch
             }
-            val generator = ServiceLocator.summaryGenerator(provider, apiKey, model, endpoint)
+            // Адрес может оказаться некорректным — тогда Retrofit бросит
+            // исключение, и его нужно превратить в сообщение, а не в падение.
+            val generator = runCatching {
+                ServiceLocator.summaryGenerator(provider, apiKey, model, endpoint)
+            }.getOrElse { error ->
+                onResult(
+                    Result.failure(
+                        IllegalStateException(
+                            "Некорректный адрес сервера: ${error.message ?: "проверьте URL"}"
+                        )
+                    )
+                )
+                return@launch
+            }
             val result = runCatching { generator.testConnection() }
             onResult(result)
         }

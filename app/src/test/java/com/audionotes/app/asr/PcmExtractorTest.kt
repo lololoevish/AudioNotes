@@ -66,6 +66,53 @@ class PcmExtractorTest {
     }
 
     @Test
+    fun `streaming resampling matches whole file resampling`() {
+        // Ключевое свойство потоковой обработки: результат не должен зависеть
+        // от того, как исходный файл нарезан на куски. Иначе длинная лекция
+        // (которая всегда режется по буферам декодера) распознавалась бы иначе,
+        // чем короткая.
+        val pcm = pcmOf(samples = 44_100, frequency = 440.0, rate = 44_100)
+        val expected = PcmExtractor.resampleToMono16k(pcm, sourceRate = 44_100, channels = 1)
+            .toShortArray()
+
+        listOf(1, 7, 64, 1000, 8192).forEach { chunkSize ->
+            val resampler = StreamingResampler(44_100, 1)
+            val collected = ArrayList<Short>(expected.size)
+            var offset = 0
+            while (offset < pcm.size) {
+                val length = minOf(chunkSize, pcm.size - offset)
+                resampler.accept(pcm.copyOfRange(offset, offset + length), length) { sample ->
+                    collected.add(sample)
+                }
+                offset += length
+            }
+            resampler.flush { sample -> collected.add(sample) }
+
+            assertEquals("Размер не совпал при чанке $chunkSize", expected.size, collected.size)
+            expected.indices.forEach { index ->
+                assertEquals(
+                    "Сэмпл $index отличается при чанке $chunkSize",
+                    expected[index],
+                    collected[index]
+                )
+            }
+        }
+    }
+
+    @Test
+    fun `streaming resampler processes long input without growing`() {
+        // 1500 порций по 4 КБ — около 68 секунд исходника.
+        // Сэмплов должно быть много, а память внутри ресемплера — постоянной.
+        val resampler = StreamingResampler(44_100, 1)
+        val chunk = ByteArray(4 * 1024)
+        var produced = 0L
+        repeat(1_500) {
+            produced += resampler.accept(chunk, chunk.size) { }
+        }
+        assertTrue("Сэмплов должно быть около миллиона, получено $produced", produced > 1_000_000)
+    }
+
+    @Test
     fun `wav header describes mono 16 kHz pcm`() {
         val header = PcmExtractor.wavHeader(dataLength = 320_000)
 

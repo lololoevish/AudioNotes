@@ -43,7 +43,16 @@ class SpeechTranscriber(private val context: Context) {
         val recognizedChars: Int = 0,
         val lastError: Int? = null,
         val lastErrorText: String? = null,
-        val engineFallback: Boolean = false
+        val engineFallback: Boolean = false,
+        /**
+         * True, если распознавание идёт полностью на устройстве.
+         *
+         * On-device движок работает офлайн всегда. Системный движок тоже
+         * умеет работать офлайн (если у клавиатуры скачан офлайн-пакет языка),
+         * но при его отсутствии уходит в сеть — поэтому мы честно
+         * показываем, что без интернета не обойтись.
+         */
+        val isLocal: Boolean = false
     )
 
     /** Отчёт самопроверки распознавания. */
@@ -52,7 +61,9 @@ class SpeechTranscriber(private val context: Context) {
         val onDeviceAvailable: Boolean,
         val mode: Mode,
         val recognizedText: String,
-        val errorText: String?
+        val errorText: String?,
+        /** Распознавание прошло полностью на устройстве, без сети. */
+        val isLocal: Boolean = false
     )
 
     private val handler = Handler(Looper.getMainLooper())
@@ -97,7 +108,8 @@ class SpeechTranscriber(private val context: Context) {
         recognizedChars = recognizedChars,
         lastError = lastError,
         lastErrorText = lastError?.let { describeError(it) },
-        engineFallback = forcedSystemEngine
+        engineFallback = forcedSystemEngine,
+        isLocal = mode == Mode.ON_DEVICE
     )
 
     // ------------------------------------------------------------------ live
@@ -184,6 +196,9 @@ class SpeechTranscriber(private val context: Context) {
         putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
         putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
         putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
+        // Просим движок работать офлайн: если у клавиатуры есть офлайн-пакет
+        // языка, аудио не уходит в сеть.
+        putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
         // Сессия не должна заканчиваться на каждой паузе: лекция состоит
         // из длинных фраз, а не из отдельных слов.
         putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2_500L)
@@ -380,6 +395,7 @@ class SpeechTranscriber(private val context: Context) {
                         engineAvailable = true,
                         onDeviceAvailable = onDeviceAvailable,
                         mode = mode,
+                        isLocal = mode == Mode.ON_DEVICE,
                         recognizedText = collected.toString(),
                         errorText = describeError(error)
                     )
@@ -402,6 +418,7 @@ class SpeechTranscriber(private val context: Context) {
                         engineAvailable = true,
                         onDeviceAvailable = onDeviceAvailable,
                         mode = mode,
+                        isLocal = mode == Mode.ON_DEVICE,
                         recognizedText = collected.toString(),
                         errorText = if (collected.isBlank()) "Ничего не распознано" else null
                     )
@@ -432,6 +449,7 @@ class SpeechTranscriber(private val context: Context) {
                     engineAvailable = engineAvailable,
                     onDeviceAvailable = onDeviceAvailable,
                     mode = if (onDeviceAvailable) Mode.ON_DEVICE else Mode.SYSTEM,
+                    isLocal = onDeviceAvailable,
                     recognizedText = "",
                     errorText = "Не удалось создать распознаватель: ${e.message}"
                 )
@@ -449,6 +467,8 @@ class SpeechTranscriber(private val context: Context) {
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
             putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
+            // Проверяем в том же режиме, что и запись: сначала офлайн.
+            putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
             // Для проверки ждём недолго: пауза в 1 с завершает сессию быстро.
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1_000L)
         }
@@ -465,6 +485,7 @@ class SpeechTranscriber(private val context: Context) {
                                 engineAvailable = true,
                                 onDeviceAvailable = onDeviceAvailable,
                                 mode = mode,
+                                isLocal = mode == Mode.ON_DEVICE,
                                 recognizedText = "",
                                 errorText = "Распознаватель не запустился: ${it.message}"
                             )
@@ -484,6 +505,7 @@ class SpeechTranscriber(private val context: Context) {
                         engineAvailable = true,
                         onDeviceAvailable = onDeviceAvailable,
                         mode = mode,
+                        isLocal = mode == Mode.ON_DEVICE,
                         recognizedText = collected.toString(),
                         errorText = "Движок не ответил за ${timeoutMs / 1000} с. " +
                             "Скажите что-нибудь в микрофон и повторите проверку."

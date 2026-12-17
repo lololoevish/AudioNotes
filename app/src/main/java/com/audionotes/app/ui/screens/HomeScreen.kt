@@ -35,7 +35,9 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -215,8 +217,13 @@ fun HomeScreen(
                                 } else {
                                     ""
                                 }
+                                val localNote = if (diagnostics.isLocal) {
+                                    " · локально, без сети"
+                                } else {
+                                    ""
+                                }
                                 Text(
-                                    text = "Движок: $engineName · сессий: ${diagnostics.sessions}$fallbackNote",
+                                    text = "Движок: $engineName · сессий: ${diagnostics.sessions}$fallbackNote$localNote",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -250,13 +257,43 @@ fun HomeScreen(
     }
 }
 
+/**
+ * Диалог выбора типа лекции.
+ *
+ * Случайный тап мимо диалога не должен удалять запись: сначала спрашиваем
+ * подтверждение, и только потом удаляем файл.
+ */
 @Composable
 private fun LectureTypeDialog(
     onConfirm: (LectureType) -> Unit,
     onDismiss: () -> Unit
 ) {
+    var confirmDiscard by remember { mutableStateOf(false) }
+
+    if (confirmDiscard) {
+        AlertDialog(
+            onDismissRequest = { confirmDiscard = false },
+            title = { Text(stringResource(R.string.lecture_discard_title)) },
+            text = { Text(stringResource(R.string.lecture_discard_hint)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmDiscard = false
+                        onDismiss()
+                    }
+                ) { Text(stringResource(R.string.lecture_discard_confirm)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDiscard = false }) {
+                    Text(stringResource(R.string.common_cancel))
+                }
+            }
+        )
+        return
+    }
+
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { confirmDiscard = true },
         title = { Text(stringResource(R.string.lecture_type_title)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -273,7 +310,9 @@ private fun LectureTypeDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) }
+            TextButton(onClick = { confirmDiscard = true }) {
+                Text(stringResource(R.string.common_cancel))
+            }
         }
     )
 }

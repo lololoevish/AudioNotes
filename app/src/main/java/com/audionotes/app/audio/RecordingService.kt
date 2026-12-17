@@ -162,7 +162,7 @@ class RecordingService : Service() {
         ticker = null
         transcriber?.stop()
 
-        val file = current.stop(elapsedSec * 1000)
+        val file = current.stop()
         recorder = null
         transcriber = null
 

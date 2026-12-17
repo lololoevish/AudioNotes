@@ -14,6 +14,9 @@
     <string name="lecture_type_exact_sub">Математика, физика, информатика, химия</string>
     <string name="lecture_type_humanities">Гуманитарные науки</string>
     <string name="lecture_type_humanities_sub">История, литература, философия, социология</string>
+    <string name="lecture_discard_title">Удалить запись?</string>
+    <string name="lecture_discard_hint">Аудиофайл будет удалён безвозвратно. Если хотите оставить лекцию — вернитесь и выберите тип.</string>
+    <string name="lecture_discard_confirm">Удалить</string>
 
     <string name="processing_transcribing">Распознавание аудио…</string>
     <string name="processing_generating">Генерация конспекта…</string>
@@ -30,6 +33,8 @@
     <string name="processing_read_transcript">Читать расшифровку</string>
     <string name="processing_transcript_preview">Что распознано</string>
     <string name="processing_decision_hint">Расшифровка готова. Проверьте формулы и термины перед отправкой в LLM.</string>
+    <string name="processing_transcribe_locally">Распознать запись заново (локально)</string>
+    <string name="processing_transcribe_locally_hint">Локальный разбор записи целиком доступен на Android 12 и новее</string>
 
     <string name="result_save">Сохранить в .md</string>
     <string name="result_play">Прослушать запись</string>
@@ -88,6 +93,8 @@
     <string name="settings_diagnostics_on_device">офлайн on-device</string>
     <string name="settings_diagnostics_system">системный (клавиатура)</string>
     <string name="settings_diagnostics_heard">Распознано</string>
+    <string name="settings_diagnostics_local">Распознавание локальное, интернет не нужен</string>
+    <string name="settings_diagnostics_may_need_net">Системный движок: может потребоваться интернет (скачайте офлайн-пакет языка в клавиатуре)</string>
 
     <string name="notification_channel_recording">Запись лекции</string>
     <string name="notification_channel_recording_desc">Уведомление о текущей записи с таймером и кнопкой «Стоп»</string>

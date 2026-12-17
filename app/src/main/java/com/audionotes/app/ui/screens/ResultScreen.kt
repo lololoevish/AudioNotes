@@ -2,7 +2,6 @@ package com.audionotes.app.ui.screens
 
 import android.Manifest
 import android.content.pm.PackageManager
-import android.media.MediaPlayer
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -53,6 +52,7 @@ import com.audionotes.app.R
 import com.audionotes.app.data.local.RecordingEntity
 import com.audionotes.app.export.MarkdownExporter
 import com.audionotes.app.ui.components.MarkdownContent
+import com.audionotes.app.ui.components.rememberAudioPlayer
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -68,10 +68,14 @@ fun ResultScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
-    var player by remember { mutableStateOf<MediaPlayer?>(null) }
-    var isPlaying by remember { mutableStateOf(false) }
     var renameOpen by remember { mutableStateOf(false) }
     var titleInput by remember(recording?.id) { mutableStateOf(recording?.title.orEmpty()) }
+
+    // Общий контроллер проигрывания: ошибки обрабатываются внутри,
+    // битый файл не должен ронять приложение.
+    val player = rememberAudioPlayer { message ->
+        scope.launch { snackbarHostState.showSnackbar(message) }
+    }
 
     val performSave: () -> Unit = {
         val md = recording?.summaryMd.orEmpty()
@@ -81,7 +85,8 @@ fun ResultScreen(
                 val result = MarkdownExporter.saveToDownloads(context, fileName, md)
                 snackbarHostState.showSnackbar(
                     result.fold(
-                        onSuccess = { context.getString(R.string.result_saved, it.lastPathSegment ?: fileName) },
+                        // Показываем имя файла, а не внутренний id записи в MediaStore.
+                        onSuccess = { context.getString(R.string.result_saved, fileName) },
                         onFailure = { context.getString(R.string.result_save_failed) }
                     )
                 )
@@ -104,8 +109,7 @@ fun ResultScreen(
 
     DisposableEffect(Unit) {
         onDispose {
-            runCatching { player?.release() }
-            player = null
+            player.release()
         }
     }
 
@@ -179,35 +183,13 @@ fun ResultScreen(
                     FilledTonalIconButton(
                         onClick = {
                             val path = recording?.audioFilePath
-                            if (path.isNullOrBlank()) return@FilledTonalIconButton
-                            val current = player
-                            if (current == null) {
-                                runCatching {
-                                    MediaPlayer().apply {
-                                        setDataSource(path)
-                                        // Подготовка асинхронная: на 5-часовом файле
-                                        // синхронный prepare() вешал бы интерфейс.
-                                        setOnPreparedListener { prepared ->
-                                            prepared.start()
-                                            isPlaying = true
-                                        }
-                                        setOnCompletionListener { isPlaying = false }
-                                        prepareAsync()
-                                    }
-                                }.onSuccess {
-                                    player = it
-                                }
-                            } else if (isPlaying) {
-                                current.pause()
-                                isPlaying = false
-                            } else {
-                                current.start()
-                                isPlaying = true
+                            if (!path.isNullOrBlank()) {
+                                player.toggle(path)
                             }
                         }
                     ) {
                         Icon(
-                            imageVector = if (isPlaying) Icons.Filled.Stop else Icons.Filled.Mic,
+                            imageVector = if (player.isPlaying) Icons.Filled.Stop else Icons.Filled.Mic,
                             contentDescription = stringResource(R.string.result_play)
                         )
                     }

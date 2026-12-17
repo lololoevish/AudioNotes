@@ -37,14 +37,21 @@ object MarkdownExporter {
         val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
             ?: error("Не удалось создать файл в Загрузках")
 
-        resolver.openOutputStream(uri)?.use { stream ->
-            stream.write(content.toByteArray(Charsets.UTF_8))
-        } ?: error("Не удалось открыть файл для записи")
+        try {
+            resolver.openOutputStream(uri)?.use { stream ->
+                stream.write(content.toByteArray(Charsets.UTF_8))
+            } ?: error("Не удалось открыть файл для записи")
 
-        values.clear()
-        values.put(MediaStore.Downloads.IS_PENDING, 0)
-        resolver.update(uri, values, null, null)
-        return uri
+            values.clear()
+            values.put(MediaStore.Downloads.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
+            return uri
+        } catch (e: Exception) {
+            // Незавершённая запись с IS_PENDING=1 осталась бы в MediaStore
+            // навсегда: файл не виден в «Загрузках» и не удаляется сам.
+            runCatching { resolver.delete(uri, null, null) }
+            throw e
+        }
     }
 
     private fun saveLegacy(context: Context, fileName: String, content: String): Uri {

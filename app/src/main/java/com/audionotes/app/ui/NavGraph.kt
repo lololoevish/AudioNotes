@@ -75,6 +75,7 @@ fun AppNavHost(
                 onGenerate = viewModel::generate,
                 onEditTranscript = { id -> navController.navigate(Routes.transcript(id)) },
                 onRetry = viewModel::retry,
+                onTranscribeLocally = viewModel::transcribeFromFile,
                 onCompleted = { id ->
                     viewModel.consumeCompleted()
                     navController.navigate(Routes.result(id)) {

@@ -52,8 +52,8 @@ class AudioRecorder(private val context: Context) {
         return file
     }
 
-    /** Останавливает запись и возвращает длительность в миллисекундах. */
-    fun stop(durationMs: Long): File? {
+    /** Останавливает запись и возвращает файл. */
+    fun stop(): File? {
         val instance = recorder ?: return null
         recorder = null
         return try {
@@ -66,7 +66,6 @@ class AudioRecorder(private val context: Context) {
             null
         } finally {
             runCatching { instance.release() }
-            if (durationMs <= 0) Unit
         }
     }
 

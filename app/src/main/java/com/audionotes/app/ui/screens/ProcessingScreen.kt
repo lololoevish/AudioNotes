@@ -39,6 +39,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import android.os.Build
 import com.audionotes.app.R
 import com.audionotes.app.ui.ProcessingState
 import com.audionotes.app.ui.ProcessingStep
@@ -52,6 +53,7 @@ fun ProcessingScreen(
     onGenerate: (String) -> Unit,
     onEditTranscript: (String) -> Unit,
     onRetry: (String) -> Unit,
+    onTranscribeLocally: (String) -> Unit,
     onCompleted: (String) -> Unit,
     onOpenSettings: () -> Unit,
     onNotice: (String) -> Unit
@@ -226,6 +228,23 @@ fun ProcessingScreen(
                             OutlinedButton(onClick = { onEditTranscript(processing.recordingId) }) {
                                 Text(stringResource(R.string.processing_edit_transcript))
                             }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        // Локальный разбор записи целиком: качественнее живого
+                        // распознавания и работает без сети (Android 12+).
+                        OutlinedButton(
+                            onClick = { onTranscribeLocally(processing.recordingId) },
+                            enabled = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+                        ) {
+                            Text(stringResource(R.string.processing_transcribe_locally))
+                        }
+                        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = stringResource(R.string.processing_transcribe_locally_hint),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
                 }

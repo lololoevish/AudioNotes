@@ -8,11 +8,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -25,11 +27,132 @@ import kotlinx.coroutines.delay
 import java.io.File
 
 /**
- * Кнопка прослушивания аудиофайла записи.
+ * Проигрывание аудиофайла записи.
  *
- * Файл читается через MediaPlayer: `prepareAsync()` — чтобы не блокировать
- * интерфейс на длинных записях. Поддерживает паузу и перемотку в начало
- * по окончании проигрывания.
+ * Ошибки обрабатываются явно: битый или удалённый файл не должен ронять
+ * приложение, а сломанный плеер — освобождаться. Подготовка асинхронная
+ * (`prepareAsync`), чтобы длинная запись не блокировала интерфейс.
+ */
+@Stable
+class AudioPlayerController internal constructor(
+    private val onError: (String) -> Unit
+) {
+    var isPlaying by mutableStateOf(false)
+        private set
+
+    var isPreparing by mutableStateOf(false)
+        private set
+
+    var positionMs by mutableLongStateOf(0L)
+        private set
+
+    var durationMs by mutableLongStateOf(0L)
+        private set
+
+    private var player: MediaPlayer? = null
+
+    /** Текущая позиция воспроизведения в миллисекундах. */
+    fun currentPosition(): Long =
+        runCatching { player?.currentPosition?.toLong() ?: 0L }.getOrDefault(0L)
+
+    /** Обновляет индикатор позиции (вызывается из таймера в интерфейсе). */
+    fun refreshPosition() {
+        if (isPlaying) positionMs = currentPosition()
+    }
+
+    /** Переключает воспроизведение: начать, пауза или продолжить. */
+    fun toggle(audioPath: String) {
+        val current = player
+        if (current == null) {
+            start(audioPath)
+            return
+        }
+        if (isPlaying) {
+            runCatching { current.pause() }
+                .onFailure { fail("Не удалось поставить воспроизведение на паузу") }
+            isPlaying = false
+        } else {
+            runCatching { current.start() }
+                .onSuccess { isPlaying = true }
+                .onFailure { fail("Не удалось продолжить воспроизведение") }
+        }
+    }
+
+    private fun start(audioPath: String) {
+        if (audioPath.isBlank() || !File(audioPath).exists()) {
+            fail("Аудиофайл не найден")
+            return
+        }
+
+        val created = MediaPlayer()
+        try {
+            created.setDataSource(audioPath)
+            created.setOnPreparedListener { prepared ->
+                isPreparing = false
+                durationMs = prepared.duration.toLong().coerceAtLeast(0L)
+                runCatching { prepared.start() }
+                    .onFailure { fail("Не удалось начать воспроизведение") }
+                isPlaying = true
+            }
+            created.setOnCompletionListener { finished ->
+                isPlaying = false
+                positionMs = 0L
+                runCatching { finished.seekTo(0) }
+            }
+            created.setOnErrorListener { failed, _, _ ->
+                isPreparing = false
+                isPlaying = false
+                runCatching { failed.release() }
+                player = null
+                fail("Не удалось воспроизвести запись")
+                true
+            }
+            isPreparing = true
+            created.prepareAsync()
+            player = created
+        } catch (e: Exception) {
+            isPreparing = false
+            runCatching { created.release() }
+            player = null
+            fail("Не удалось открыть аудиофайл: ${e.message ?: "неизвестная ошибка"}")
+        }
+    }
+
+    private fun fail(message: String) {
+        isPlaying = false
+        isPreparing = false
+        onError(message)
+    }
+
+    fun release() {
+        player?.let {
+            runCatching { it.stop() }
+            runCatching { it.release() }
+        }
+        player = null
+        isPlaying = false
+        isPreparing = false
+    }
+}
+
+/** Создаёт контроллер проигрывания и освобождает его при уходе с экрана. */
+@Composable
+fun rememberAudioPlayer(onError: (String) -> Unit = {}): AudioPlayerController {
+    val controller = remember { AudioPlayerController(onError) }
+    DisposableEffect(controller) {
+        onDispose { controller.release() }
+    }
+    LaunchedEffect(controller) {
+        while (true) {
+            controller.refreshPosition()
+            delay(300)
+        }
+    }
+    return controller
+}
+
+/**
+ * Кнопка прослушивания аудиофайла записи с индикатором позиции.
  */
 @Composable
 fun AudioPlaybackControl(
@@ -38,79 +161,11 @@ fun AudioPlaybackControl(
     modifier: Modifier = Modifier,
     onError: (String) -> Unit = {}
 ) {
-    var player by remember(audioPath) { mutableStateOf<MediaPlayer?>(null) }
-    var isPlaying by remember(audioPath) { mutableStateOf(false) }
-    var isPreparing by remember(audioPath) { mutableStateOf(false) }
-    var positionMs by remember(audioPath) { mutableLongStateOf(0L) }
-    var durationMs by remember(audioPath) { mutableLongStateOf(0L) }
-
-    DisposableEffect(audioPath) {
-        onDispose {
-            runCatching { player?.release() }
-            player = null
-        }
-    }
-
-    // Обновляем позицию воспроизведения, пока играет.
-    LaunchedEffect(isPlaying, player) {
-        while (isPlaying) {
-            positionMs = runCatching { player?.currentPosition?.toLong() ?: 0L }.getOrDefault(0L)
-            delay(300)
-        }
-    }
-
-    fun toggle() {
-        val current = player
-        if (current == null) {
-            val file = File(audioPath)
-            if (!file.exists()) {
-                onError("Аудиофайл не найден")
-                return
-            }
-            isPreparing = true
-            val created = MediaPlayer()
-            try {
-                created.setDataSource(audioPath)
-                created.setOnPreparedListener { prepared ->
-                    isPreparing = false
-                    durationMs = prepared.duration.toLong().coerceAtLeast(0L)
-                    runCatching { prepared.start() }
-                    isPlaying = true
-                }
-                created.setOnCompletionListener { finished ->
-                    isPlaying = false
-                    positionMs = 0L
-                    runCatching { finished.seekTo(0) }
-                }
-                created.setOnErrorListener { failed, _, _ ->
-                    isPreparing = false
-                    isPlaying = false
-                    runCatching { failed.release() }
-                    player = null
-                    onError("Не удалось воспроизвести запись")
-                    true
-                }
-                created.prepareAsync()
-                player = created
-            } catch (e: Exception) {
-                isPreparing = false
-                runCatching { created.release() }
-                player = null
-                onError("Не удалось открыть аудиофайл: ${e.message ?: "неизвестная ошибка"}")
-            }
-        } else if (isPlaying) {
-            runCatching { current.pause() }
-            isPlaying = false
-        } else {
-            runCatching { current.start() }
-                .onFailure { onError("Не удалось продолжить воспроизведение") }
-            isPlaying = true
-        }
-    }
+    val controller = rememberAudioPlayer(onError)
 
     OutlinedButton(
-        onClick = { toggle() },
-        enabled = !isPreparing,
+        onClick = { controller.toggle(audioPath) },
+        enabled = !controller.isPreparing,
         modifier = modifier
     ) {
         Row(
@@ -118,15 +173,15 @@ fun AudioPlaybackControl(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Icon(
-                imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                imageVector = if (controller.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
                 contentDescription = null,
                 modifier = Modifier.size(18.dp)
             )
             Text(text = label)
-            if (isPlaying || isPreparing) {
+            if (controller.isPlaying || controller.isPreparing) {
                 Text(
-                    text = " · ${formatPlaybackTime(positionMs, durationMs)}",
-                    style = androidx.compose.material3.MaterialTheme.typography.labelMedium
+                    text = " · ${formatPlaybackTime(controller.positionMs, controller.durationMs)}",
+                    style = MaterialTheme.typography.labelMedium
                 )
             }
         }

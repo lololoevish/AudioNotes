@@ -95,6 +95,10 @@ fun SettingsScreen(
     var asrResult by remember { mutableStateOf<SpeechTranscriber.SelfTestReport?>(null) }
     // Адрес своего сервера — сохраняется при переключении провайдера туда-обратно.
     var customAddress by rememberSaveable { mutableStateOf("") }
+    // Модель своего сервера — тоже сохраняется.
+    var customModel by rememberSaveable { mutableStateOf("") }
+    // Account ID Cloudflare.
+    var cloudflareAccountId by rememberSaveable { mutableStateOf("") }
 
     val isCustomServer = llm.provider.id == LlmProvider.CUSTOM.id
 
@@ -114,25 +118,36 @@ fun SettingsScreen(
         }
     }
 
-    // При смене провайдера Account ID от старого провайдера не подходит новому,
-    // поэтому подключение чистим, а модель приводим к дефолту нового провайдера.
+    // При смене провайдера параметры прежнего провайдера сохраняются:
+    // Account ID Cloudflare, адрес своего сервера и его модель.
     fun applyProvider(provider: LlmProvider) {
+        val previous = llm.provider
         onProviderChange(provider)
-        if (provider.id == LlmProvider.CUSTOM.id) {
-            // Возвращаем адрес, если пользователь уже настраивал свой сервер.
-            val restored = if (endpointInput.isBlank()) customAddress else endpointInput
-            endpointInput = restored
-            savedEndpoint = restored
-            onEndpointChange(restored)
-        } else {
-            if (llm.provider.id == LlmProvider.CUSTOM.id) {
+
+        when (previous.id) {
+            LlmProvider.CUSTOM.id -> {
                 customAddress = endpointInput.trim()
+                customModel = modelInput.trim()
             }
-            endpointInput = ""
-            savedEndpoint = ""
-            onEndpointChange("")
+
+            LlmProvider.CLOUDFLARE.id -> cloudflareAccountId = endpointInput.trim()
         }
-        if (provider.freeModels.isNotEmpty() && provider.freeModels.none { it == modelInput.trim() }) {
+
+        endpointInput = when (provider.id) {
+            LlmProvider.CUSTOM.id -> customAddress
+            LlmProvider.CLOUDFLARE.id -> cloudflareAccountId
+            else -> ""
+        }
+        savedEndpoint = endpointInput
+        onEndpointChange(endpointInput)
+
+        // Модель от другого провайдера своему серверу не подходит:
+        // у «своего сервера» названия моделей задаёт сам пользователь.
+        val modelKept = when (provider.id) {
+            LlmProvider.CUSTOM.id -> customModel.isNotBlank()
+            else -> provider.freeModels.contains(modelInput.trim())
+        }
+        if (!modelKept) {
             modelInput = provider.defaultModel
             savedModel = provider.defaultModel
             onModelChange(provider.defaultModel)
@@ -591,6 +606,15 @@ fun SettingsScreen(
                                     report.recognizedText
                             )
                         }
+                        append(
+                            "\n" + stringResource(
+                                if (report.isLocal) {
+                                    R.string.settings_diagnostics_local
+                                } else {
+                                    R.string.settings_diagnostics_may_need_net
+                                }
+                            )
+                        )
                         report.errorText?.let {
                             append("\n")
                             append(it)
