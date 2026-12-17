@@ -143,7 +143,13 @@ class SpeechTranscriber(private val context: Context) {
     fun stop() {
         running = false
         handler.post {
-            destroyRecognizer()
+            val rec = recognizer ?: return@post
+            // Сначала просим движок отдать то, что он уже набрал, и только
+            // потом уничтожаем. Раньше движок убивался сразу, и последняя
+            // фраза записи терялась вместе с ним — короткая запись не давала
+            // вообще никакого текста.
+            runCatching { rec.stopListening() }
+            handler.postDelayed({ destroyRecognizer() }, STOP_GRACE_MS)
         }
         scope.cancel()
     }
@@ -208,10 +214,14 @@ class SpeechTranscriber(private val context: Context) {
         // Просим движок работать офлайн: если у клавиатуры есть офлайн-пакет
         // языка, аудио не уходит в сеть.
         putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
-        // Сессия не должна заканчиваться на каждой паузе: лекция состоит
-        // из длинных фраз, а не из отдельных слов.
-        putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2_500L)
-        putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 15_000L)
+        // Пауза в 2 секунды завершает фразу, но не разрывает её на части:
+        // лекция состоит из длинных мыслей, а не из отдельных слов.
+        putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2_000L)
+        // Минимальная длина фразы — 2 секунды. Раньше стояло 15: движок не
+        // отдавал результат, пока не набиралось 15 секунд речи, поэтому
+        // короткая запись (а именно её и делают при проверке) не давала
+        // никакого текста вообще.
+        putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 2_000L)
     }
 
     private val listener = object : RecognitionListener {
@@ -571,7 +581,11 @@ class SpeechTranscriber(private val context: Context) {
     fun transcribeFile(file: File, onResult: (String) -> Unit, onError: (String) -> Unit) {
         scope.launch(Dispatchers.IO) {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
-                onError("Разбор аудиофайла поддерживается начиная с Android 12")
+                onError(
+                    "Разбор записи из файла доступен на Android 12 и новее. " +
+                        "На этой версии работает только распознавание прямо во время записи — " +
+                        "повторите запись, не закрывая приложение."
+                )
                 return@launch
             }
             if (!file.exists()) {
@@ -768,5 +782,12 @@ class SpeechTranscriber(private val context: Context) {
          * ни ошибки, ни кнопки «Повторить».
          */
         private const val FILE_STALL_TIMEOUT_MS = 45_000L
+
+        /**
+         * Сколько ждать финальный результат после остановки записи.
+         *
+         * Движок успевает отдать накопленное и передать его в [onText].
+         */
+        private const val STOP_GRACE_MS = 2_000L
     }
 }

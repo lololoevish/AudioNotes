@@ -37,8 +37,9 @@ class SummaryGenerator(
     ): String = withContext(Dispatchers.IO) {
         if (apiKey.isBlank() && provider.apiKeyRequired) {
             throw SummaryException(
-                "Не задан API-ключ для ${provider.displayName}. " +
-                    "Откройте настройки и вставьте ключ — он бесплатно выдаётся в ${provider.consoleUrl}"
+                "Не задан API-ключ для ${provider.displayName} — без него нельзя сделать конспект. " +
+                    "Сама расшифровка от ключа не зависит: текст уже распознан и сохранён. " +
+                    "Ключ бесплатно выдаётся в ${provider.consoleUrl}"
             )
         }
         if (effectiveModel.isBlank()) {

@@ -115,6 +115,13 @@ fun ProcessingScreen(
                 }
             )
 
+            // Расшифровка локальная — ключ нужен только для конспекта.
+            Text(
+                text = stringResource(R.string.processing_local_hint),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
             if (processing.step == ProcessingStep.GENERATING && processing.partTotal > 0) {
                 Column {
                     Text(
